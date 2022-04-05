@@ -1,0 +1,890 @@
+Road Hazard Warning application implémentation and adaptation
+1 Introduction
+       
+       La communication entre les véhicules dans un contexte de mobilité, suscite des performances au niveau des temps d’échanges de paquets et leurs réussite de transmission de bout en bout. Plusieurs implémentations des standard issue de l’ETSI existe, il yen a ceux qui sont publiques et ceux qui sont confidentielles et restreints à quelques constructeurs automobile. Le projet covCrav est une application RHS ( implémentation des spécifications et des exigences de l’ETSI pour une application RHS au sein d’une station ITS ) Cette application nommé covCrav_v2.5 est une application de test qui utilise les couches ETSI ITS GeoNetworking et ETSI ITS Basic Transport Protocol, Ces deux dernières spécifications sont implémentés et adaptés via le projet cargeo6_v1.1
+
+
+
+La mise en épreuve de cette implémentation est réalisée en deux étapes, la première est un testbed en indoor et la deuxième est en outdoor, Concernant cet article, nous couvrons uniquement le testbed en indoor ainsi que les résultats qui sont associés à cette étape.
+
+
+2 Adaptation et mise à jour du projet cargeo6
+
+Le projet cargeo6 daté de l’année 2011, c’est une implémentation open source des recommandations pour la pile protocolaire de geonetworking  d’une station ITS . Actuellement et après 10 ans, cette implémentation est devenu obsolète suite aux changements des standards et des recommandations. 
+
+
+
+La figure3 est une modélisation du projet cargeo6_v1.1, les modules colorés représente des entités adaptés, ajouté ou mis à jour selon les recommandations du standard et/ou les contraintes du projet
+
+    • En rouge : Le module ocb_inject est ajouté afin de permettre l’injection des paquets en faisant recours à la structure radiotap 
+    • En orangé : 
+        ◦ Le module dll_sap est adapté afin de permettre le choix entre un mode normal ou un mode ou les paquets seront injectés en utilisant la structure radiotap
+    • En bleu: le modules suivants ont été mis à jour afin de s’aligner aux recommandations des standards suivants :
+        ◦ https://www.etsi.org/deliver/etsi_en/302600_302699/3026360401/01.02.01_30/en_3026360401v010201v.pdf
+        ◦ https://www.etsi.org/deliver/etsi_en/302600_302699/3026360501/02.01.00_20/en_3026360501v020100a.pdf
+
+2.1. Choix du mode de communication
+
+Un facteur clé pour un échange instantanée et avec le moindre de latence est le choix du mode ce communication entre les stations, l’usage du wifi usuelle avec les normes 802.11a/b/g/n impliquent des phases inutiles se reportant à la découverte du réseau (scan), l’association à un BSS et enfin l’authentification si jamais ce dernier est sécurisé.
+
+C’est pour ceci que dans un contexte de mobilité, les stations ITS  communiquent moyennant  le 802.11p dont la couche mac, la communication est géré via un mode assez spéciale nommé OCB (Outside context of bss).
+
+Le mode OCB a été introduit dés la version 3.19 du noyau Linux. Un tel mode permet la réception et l’émission directe des trames wifi sans s’associer ou s’authentifier à un BSS en utilisant le BSSID wildcard:0xff:ff:ff:ff:ff:ff et un choix de largeur de bande entre 5MHZ ou 10 MHZ) est aussi possible
+
+
+
+
+Un soucis majeure pour appliquer ce mode de communication dans GNU/Linux est l’obligation d’avoir une carte wifi avec un chipset Atheros.
+
+L’utilisation des cartes wifi Ralink, Realtek, etc … reste un handicap et ne permettant pas le mode OCB mais il y on a plusieurs cartes wifi grand marché qui permettent l’injection des paquets et de ce fait, le mode OCB pourra être effectué tout en ayant plus de choix de cartes wifi  en les activant en mode moniteur et d’injecter les paquets selon les consignes du mode OCB.
+
+La particularité de l'injection de paquets est de personnaliser certains paramètres physiques en les passant au pilote de la carte sans fil. nous pouvons pour un type de paquet utiliser une fréquence et pour d'autres en envoyer sur une autre, nous pouvons changer la bande sans fil à 5MHZ et le débit de données à 27Mb/s comme cités dans le standard 802.11-OCB.
+2.2. Ajout du module ocb_inject dans cargeo6
+
+Par rapport à l’ancienne version cargeo6_v0.98, viens s’ajouter le module ocb_inject.Ce dernier est responsable de la définition de la structure radiotap_header et l’ajout de l’entête radiotap dans chaque paquet à leurs transmission par le biais du module dll_sap
+
+Comme le code source de cargeo6 est configurable via le module  ITS_Parser et le fichier itsnet.conf nous ajoutons une variable OCB=1 (voir figure3) si l’on veut le mode 802.11_OCB sinon les entêtes ajoutés par le module ocb_inject ne sont pas mis en considération.
+
+
+Dépendamment, de l’application coVcrav, si le mode OCB est sélectionné (voir figure7), automatiquement cargeo6 est configuré avec OCB=1 et le mode de fonctionnement de la carte wifi est configuré au mode moniteur ( si jamais la carte wifi le permet ) sinon le mode de communication par défaut est le mode IBSS (Ad-hoc avec un ssid=itsnet)
+
+Au niveau du système d’exploitation, nous avons le choix entre un driver wifi softmac ou fullmac, comme indiqué dans la figure3. Les mesures de performances, qui vont suivre à la suite s’articulent sur un comparatif de mesures de métriques entre les deux modes IBSS et OCB_Injection tantôt en utilisant un driver softmac et autre fullmac 
+
+
+
+2.3. Mise à jour des entêtes MAC,GeoNetworking et BTP
+
+D’après la figure 3, l’adaptation et mise à jour selon les consignes du standard ETSI ITS se fait au niveau de dll_sap (couche mac en orangé) et au niveau de la couche de géonetworking ( couche 3 du modèle OSI en bleu) pour chaque type de paquet ( Geounicast, Geoanycast , Geobroadcast ou beacon)
+2.3.1. Mise à jour de  dll_sap ( couche liaison de données )
+Dans cargeo6_v0.98, Le module dll_sap, est l’entité responsable pour la l’ajout des entêtes nécessaires et la transmission des paquets ITS_geonetworking par rapport à un périphérique non filaire ( généralement une carte wifi ), dans cargeo6, la construction des paquets au niveau de ce module se fessait en ajoutant une entête ethernet qui est composé de :
+
+    • l’adresse MAC de destination
+    • l’adresse MAC source
+    • le type de paquets de valeur 0x0707 pour les paquets de géo-networking )
+En plus en y ajoute l’entête de géo-networking
+      
+Actuellement et dans  cargeo6_v1.1, ça été rectifié en se référant au standard ETSI TS 102 636-4-2 V1.2.1  , désormais chaque paquet construit contient les entêtes suivantes :
+
+    • Mac Header : composé des structures radiotap et ieee80211_hdr
+    • LLC Header : composé des structures geonet_llc et geonet_snap
+
+
+
+
+Le protocole d'accès au sous-réseau (SNAP) est utilisé.Il offre la possibilité de distinguer parmi différents protocoles réseau via le chmaps EtherType.
+
+Les EtherTypes sont attribués par l'autorité d'enregistrement IEEE et en ce qui concerne Le protocole GeoNetworking  tel que spécifié dans ETSI EN 302 636-4-1 doit utiliser l'EtherType 0x8947 et non pas  0x0707
+
+
+D’un point de vu concrétisation, voici quelques aperçus de code, qui reflètent les mêmes recommandations.
+
+Chaque en-tête supplémentaire d’un paquet de géo-networking peut être personnalisé selon les consignes de standardisation, en exemple ici le Geonetworking Ethertype
+
+
+
+
+
+
+
+
+
+
+
+
+
+La mise en place de l’entête ieee80211_hdr est effectué en mettant en considération qu’il s’agit d’un réseau ad-hoc
+
+
+
+Dans dll_sap, et comme le montre la figure8, la fonction itsnet_packet_send est celle qui ajoute au paquet itsnet_packet les entêtes ieee80211_hdr,  geonet_llc et geonet_snap. Cependant l’entête radiotap est ajouté dans le module ocb_inject.
+
+2.3.2. Mise à jour  de la couche de Geo-Networking ( couche réseau )
+
+le module dll_sap intervient au niveau  de la couche mac du modèle OSI, cependant les entêtes de géonetworking sont ajoutés dans le pdu de ce que dll_sap reçoit comme paquet pour différents types (Geo-anycast, beacon, Geo-unicast, Geo-broadcast, etc …). La figure8 (fonctions cadrés en rouge )
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Selon le type de paquet de geo-networking, les entêtes sont encodés ou décodés pour qu’ils soit pris en compte par dll_sap lors de l’émission de paquets ou par la couche BTP lors de la réception des paquets.
+
+
+2.3.3. Mise à jour de la couche Basic Transport Protocole (BTP)
+
+La communication entre cargeo6_v1.1 et l’application RHS devra se  faire moyennant la couche BTP ( Basic Transport Protocol ) . Ceci n’est pas encore accomplie et les échanges entre les deux entités  qui était moyennant des messages TCP est actuellement  amélioré  en utilisant des datagrammes UDP (plus rapide puisque la communication est sans acquittement [ ACK ] )  avec un format de message interne non standardisée.  
+Cependant l’opération de conformité des messages d’échanges selon les recommandations de l’ETSI pour la couche BTP est implémentée mais non encore intégrée.
+
+
+
+
+
+
+2.4. Mise en épreuve  de cargeo6_v1.1
+La concrétisation de cette une mise à jour des formats de entêtes de paquets de géonetworking est vérifiable en faisant des captures de trames via wareshark, le type du paquet (ethertype) et le format des paquets d’échange est clairement visualisé.
+
+
+
+
+
+
+
+
+
+
+
+
+
+En ce qui concerne l’entête de géo-Networking, en voici un aperçu de capture de trame détaillé ( figure 10)
+
+
+
+En plus de la mise à jour des entêtes des paquets de géo-networking au niveau de la couche dll_sap, la construction des paquets en elle même a été vérifié selon les consignes du standard
+
+
+
+
+Comme indiqué dans la figure 12, les 3 stations du testbed, envoient périodiquement (chaque TIME_BEACON_INTERVAL) un beacon contenant essentiellement la position géographique de la station émettrice  
+
+
+Concernant cet aperçu, nous capturons via wireshark en plus des beacons, des trames de geo-broadcasting avec une zone de relevance circulaire envoyé par une station avec une période d’envoi de 5ms.
+
+3 Mise à jour de la conception matérielle et software du projet covCrav
+Le projet covCrav a été présenté conceptuellement avec une approche matérielle et logicielle spécifique, cependant, plusieurs critères et choix techniques nous obligent de rectifier nos choix techniques et fonctionnelles
+3.1.  Mise à jour  de la conception matérielle du projet covCrav
+
+Parmi les contraintes rencontrés dans le projet covCrav est la non disponibilité des composants définis  dans la conception matérielle du projet covCrav et ceci par rapport  au marché local. En ce qui concerne l’achat en ligne, en plus des contraintes douaniers, le prix des composants est multiplier par 3 voir par 4 via les intermédiaires qui ont des comptes paypal ou visa international.
+   Cependant il existe d’autres alternatifs  par rapport aux choix des cartes de développements, on pourra aisément se procurer une carte raspberryPi 4B,  ayant un processeur ARM CORTEX A72 en dépit    de notre choix préliminaire qui est une carte de développement Forlinx AM5718 doté du processeur TI Sitara AM5718.
+La carte embarqué de prototypage utilisé dans le projet covCrav est une carte RaspberryPi4 B dotée de :
+    • Processeur ARM Quadcore Cortex A72 et  un jeu d’instruction armv8
+    • Une mémoire RAM LPDDR4 4G
+    • Des slots GPIO (6x UART,6x I2c, 5x SPI, etc ...)
+    • Des Slots USB3.0 / USB2.0
+    • une carte wifi intégré 802.11 b/g/n/ac 
+    • Bluetooth 5.0 avec BLE
+
+
+
+
+
+
+
+
+
+
+
+
+Cependant La température ambiante dedans laquelle cette carte fonctionne convenablement est compris entre 0 et 50°Celsius. Dans d’autres circonstances à part le mode de test en indoor, d’autres alternatifs sont envisageables  
+En ce qui concerne les cartes wifi Compex AR9280 MiniPCIe dotés de chipset Atheros, nous les remplaçons par des cartes wifi USB de marque DLINK DWA-125 dotés de chipset RealTek RTL8188EUS. Le seule soucis avec ce qu’on utilise comme matériel est ce qu’on utilise le mode 802.11_OCB via l’injection des paquets et non pas le 802.11p comme indiqué dans le standard IEEE 802.11p-2010
+
+
+
+Concernant le déploiement de covCrav, deux configurations existe, la première est limité à une seule carte de développement par véhicule OBU, ce dernier jouera office de CCU et AU en utilisant un seul boitier ( figure 17). Cependant, il est possible de configurer covCrav afin de séparer l’application covCrav de tout ce qui est aspect de communication inter-véhiculaire tout en ayant pour chaque station ITS, deux boitiers de même architecture matérielle (voir figure 18).
+
+
+Le diagramme de déploiement suivant (figure 19), montre la solution déployée au sein de chaque station ITS pour le testbed. Dans des travaux futures, la première configuration CCU/AU sera mis en évidence.
+
+3.2.  Mise à jour  de la conception logicielle du projet coVcrav
+
+En ce qui concerne l’aspect physique du projet coVcraV, un seul boitier et via le même système d’exploitation ( Arch Linux ), l’application embarqué coVcraV démarre une fois que tout les services au démarrage sont lancés y parmi ceux qui sont en étroite relation avec l’application RHS et dépendamment du choix du Testbed, indoor ou outdour, un ensemble de service seront lancés et d’autres arrêtés .Dans le cas ou l’on veut via l’interface de l’application un Testbed en indoor ( le radio bouton Outdoor n’est pas coché ), dans se cas, les services suivants doivent se lancer/relancer :
+    • Wireless-adhoc.service : Un service Oneshot qui permet la configuration de la carte wifi selon le radio bouton OCB ( sélectionné ou non )
+    • itsnet.service : Le service simple en relation avec le lancement de  la couche protocolaire cargeo6_v1.1 lancée dans UserSpace
+    • gpsd-data-sender.service : Un service simple qui émule la génération des positions GPS via un fichier statique ( TestBed en indoor, nécessité d’avoir des stations avec des positions différentes même si c’est émulé )
+      
+3.2.1. Mise à jour de l’application RHS (Road Hazard Signaling )
+D’après la conception logicielle préliminaire de l’application RHS du projet coVcraV, voici les modules principaux qui la compose (figure 16)
+
+
+
+
+
+
+
+
+
+
+
+
+
+Le composant itsnet_denm est détaillé dans la figure 17. Tout les composants définis dans le standard de l’ETSI EN 302 637-3 V1.2.2 ont été implémentés à part le composant Keep Alive Forwarding ( en rouge dans la figure 17)
+
+Le module Keep-alive Forwarding ( en rouge dans la figure 17), n’est pas encore implémenté, bien que la notion de forwarding est bien présente et assuré dans cargeo6, Il est même indiqué dans le standard que c’est un composant facultative.
+
+
+
+
+
+
+
+
+
+
+
+
+
+Selon les consignes de l’ETSI pour une application RHS, le module DENM (denm.h/denm.c) faisant partie de coVcRaV, permet d’encoder des messages de notifications environnemental issue des événement de clic sur les boutons de l’interface graphique pour indiquer un type d’intempérie ( FOG/RAIN/WIND/STORM/TORNADO).
+
+Au moment de l’encodage , un nouveau paquet DENM est crée et dedans lequel, la cause de l’alerte est spécifiée, ainsi que la position de la station, sa vitesse, la station d’origine pour l’alerte, l’instant de l’enclenchement de l’alerte et pleins d’autres champs, y parmi aussi le type de la route. C’est différent données sont encodés dépendamment de leurs natures dans des centenaires spécifiques ( Management / Situation / Location /A la carte ) (voir figure 22)
+La fonction encode_denm de la figure 25, montre un aperçu des données encodés pour la  création d’un paquet DENM
+
+Les causes d’alertes environnementales ( figure 26 ) sont définis dans le centenaire « Situation Container » dedans lequel on trouve le champ event_type qui contient la cause de l’alerte et son détail (subCause)
+
+L’opération inverse est possible, dans ce cas et au moment de recevoir un message depuis la couche cargeo6 moyennant l’indication « itsnet_geobroadcast_indication_receive ». 
+Comme son nom l’indique au moment ou la station ITS reçoit un message d’alerte environnementale décentralisé via cargeo6, celui la est relayé à la couche de transport BTP et si jamais la valeur du  port contenu dans l’entête BTP est égale à 2002 (denm), la fonction « denm_reception_management » est évoqué et dedans laquelle le payload denm est décodé afin de permettre de définir la cause de l’alerte à afficher enfin dans l’interface graphique de l’application (module itsnet_hmi )
+
+Selon le contenu de l’entête denm, le paquet DENM est décortiqué et la cause de l’alerte est connu à l’application RHS (Road Hazard Signaling )
+
+
+
+
+
+
+
+
+
+
+
+
+
+4  Déploiement du projet covCrav
+En se procurant une première fois et pour chaque station une carte raspberryPi 4B  ayant un écran tactile, une carte wifi avec un antenne et un récepteur GPS, il faut ensuite mettre en place un système d’exploitation embarqué, veuillez sur l’installation des dépendances et au bon lancement des services nécessaires au projet covCrav pour enfin obtenir le rendu graphique de l’application RHS
+4.1.1.  Lancement du système d’exploitation embarqué
+La séquence de démarrage d’un os GNU/Linux est configuré  de tel façon que par défaut apparaît une interface graphique nommé gdm, sddm ou kdm essentiellement c’est un gestionnaire d’interface graphique qui se lance une fois que tout les services au démarrage sont exécutés.  Dans notre cas, nous avons configurer le système a ce qu’il démarre automatiquement l’application RHS nommé covCrav2 en configurant le service X11.  Le lancement de l’application covCrav2 suscite des privilèges d’exécution d’administration, ce qui nous a conduit à configurer le fichier /etc/sddm.conf afin de permettre l’exécution de l’application comme étant root
+4.1.2.  Lancement des services  nécessaires à covCrav et cargeo6
+Dépendamment du choix du test sélectionné via l’interface graphique de l’application RHS covCrav2, si l’utilisateur coche via l’interface le bouton radio outdoor, à ce moment un ensemble de services sont arrêtés et d’autres seront lancés. De même s’il décoche le bouton radio outdoor, une fois qu’il était coché, à ce moment un ensemble de service seront arrêtés et d’autres relancé.
+Dans les deux testbeds indoor ou outdoor, il est nécessaires d’avoir le récepteur GPS en marche et  synchronisé avec la constellation des satellites GPS ou GLONASS.
+
+
+
+
+
+
+
+
+a) Lancement des services nécessaires au TestBed indoor
+
+Pour ce qui concerne le testbed indoor, les positions GPS sont générés par un service nommé gps-data-sender qui au  lieux d’avoir les positions GPS à partir du récepteur, il lit ces derniers à partir d’un fichier texte contenant les champs latitude et longitude d’un parcours bien précis . L’utilité du récepteur dans ce cas est la synchronisation des stations qui lancent l’application afin de permettre des mesures sur la latence d’envoi et de réception des paquets de Geonetworking. 
+La liste des services nécessaires au testbed indoor sont décris dans le tableau suivant :
+      
+Services 
+Explications
+wireless-adhoc.service
+Service de type « OneShot » qui configure la carte wifi avec le mode monitor afin de permettre l’injection de paquets
+      itsnet.service
+Service de type « forked », qui lance cargeo6 comme étant une application UserSpace
+      gpsd-data-sender.service
+Service de type « forked » qui permet de générer des positions GPS fictives à partir d’un fichier texte.
+
+Dépendamment su choix de l’utilisateur  ( radio_bouton outddor non cocché via l’interface grahique ) ou selon  la configuration par défaut  ( indoor ) , la liste des services au démarrages  nécessaires à cargeo6 sont encerclés en rouge 
+
+
+b) Lancement des services nécessaires au TestBed outdoor
+
+Quand au Testbed en outdoor,  la ou chaque équipement est mis dans une voiture. Le récepteur GPS jouera deux rôles, une fois synchronisés ,le premier rôle est de fournir la position GPS exacte de la station et le second rôle est de permettre la synchronisation des stations qui communique via le réseau ad-hoc
+La liste des services nécessaires au testbed outdoor sont décris dans le tableau suivant :
+
+Services 
+Explications
+wireless-adhoc.service
+Service de type « OneShot » qui configure la carte wifi avec le mode monitor afin de permettre l’injection de paquets
+      itsnet.service
+Service de type « forked », qui lance cargeo6 comme étant une application UserSpace
+      gpsd.service
+Service de type « forked » qui permet de générer des positions GPS réels  à partir du récepteur GPS/GLONASS. 
+                           gpsd-fix.service
+Service de type « OneShot » qui bloque le démarrage du système jusqu’au synchronisation du récepteur GPS avec la constellation de satellites GPS ou Glonass
+      position-location.service
+Service de type « forked » qui permet de communiquer à cargeo6 via la couche management la position GPS (latitude et longitude ) en les aquérant depuis gpsd.service. Ce service n’est lancé que si gpsd-fix.service a fini de vérifier est ce que le récepteur GPS est synchronisé ou non via gpsd
+
+
+
+
+
+
+
+Quand l’utilisateur de l’application RHS covCrav2 coche le radio-bouton outdoor (voir figure 26) , a ce moment le service gps-data-sender.service est arrêté , les services gpsd.service et gpsd-fix.service sont lancés et la pile cargeo6 est relancé via son service itsnet.service 
+
+4.1.3.  Déploiement de la pile de géo-networking cargeo6
+4.1.4.  Déploiement de l’application RHS
+
+ L’application RHS  covCrav2 est développé entièrement en C, néanmoins quelques parties qui permettent l’auto-configuration des interfaces wifi ou de permettre d’assigner le mode OCB à cargeo6 et de permettre le chargement des services adéquats selon le TestBed (indoor ou outdoor ) sont développés en langage shell. Tout en sachant aussi que  nous avons fait recours à la bibliothèque graphique gtk3 pour l’os ArchLinux.
+
+
+
+
+Comme indiqué dans l’aperçu de l’application, nous pouvons interagir  via l’interface de l’application de plusieurs façon :
+
+4.2.  Les consignes d’entrés 
+
+    • Boutons (FOG/RAIN/WIND/STORM) afin de signaler 4 types d’intempérie selon les spécifications du standard ETSI EN 302 637-3
+    • Bouton TEST, afin de débuter l’envoi de plusieurs paquets (nbr Iter) avec un délai d’envoi variable entre un paquet et un autre : 1/2/5/10/25/50/100/250/500 ms selon les consignes de ETSI( add ref) Parmi les paramètres essentielles pour les testbeds, nous citons :
+      
+    • Le nombre de paquets de geo-broadcasting a envoyer afin de vérifier le nombre dans l’autre bout à la réception et juger le facteur de perte de paquet via la checklist nbr_iter
+    • La fréquence d’envoi des alertes via la checklist period, c’est ainsi qu’on peut stresser l’application covcrav ainsi que la pile protocolaire cargeo6_v1.1
+    • Un dernier paramètre est essentiel afin de valider le rayon de la zone géographique pour l’envoi des alertes. Par rapport à la figure 23, c’est la checklist ayant la valeur 500 mètres.
+
+    • En sélectionnant le radio-bouton, en plus de l’alerte visuel pour les intempérie, nous entendons des alertes sonores.
+    • En sélectionnant le radio-bouton OCB, l’application indique à la couche cargeo6 de s’auto-configurer afin de fonctionner en mode 802.11_OCB
+    • En sélectionnant le radio-bouton Outdoor, via l’application covCrav, le système d’exploitation arrêtera un nombre de service et lancera d’autres, par exemple le service gpsd etc …
+    • Un bouton OFF, afin d’arrêter le système d’exploitation embarqué
+    • Un boutton reset qui relancera tout les services nécessaires et l’application  
+4.3.  Les consignes de sortie
+
+En haut de l’interface, s’affiche le node_id ( ici 0001:0001:ca01:0005 ) de la station dotée de l’application et au milieu d’affiche la liste des nœuds avoisinant la station, comme indiqué dans la figure 23, nous avons la liste des voisins et la distance qui nous séparent à eux ( en mètres et à vol d’oiseaux )
+Node_ID stations avoisinants
+Distance en mètre
+0001:0001:ca01:0002
+325.8 m
+0001:0001:ca01:0003
+206.2 m
+0001:0001:ca01:0001
+343.7 m
+
+Si jamais, une alerte est reçu par notre station (  0001:0001:ca01:0005 ), si la distance qui la sépare  de celle qui a envoyé le message d’alerte ( FOG/RAIN/WIND/STORM/TORNADO(TEST) est supérieur  a la distance de pertinence ( dans la figure, elle est à 500 mètres ) alors le message est écarté et bien évidement cette station ne sera pas afficher comme étant un voisin à notre station sinon un message indiquant la nature d’alerte s’affichera à la place du message en rouge covCrav v2.5 
+A part l’affichage des stations avoisinantes, ainsi la distance qui nous s »parent à eux, et à part l’affichage des messages d’alertes relatifs à des intempérie, on trouve d’autres indicateurs essentielles pour les testbed en indoor ou en outdoor :
+    •  pour indiquer que l’application a eu une position géographique bien déterminé via gpsd
+    •  Pour indiquer qu’il existe au moins un seul voisin
+    •  Pour indiquer que la station en cours est synchronisée avec les autres stations moyennant le GPS
+      
+L’absence de l’un de ces indicateurs, nous nous permet pas de lancer les testbeds afin de recueillir les métriques d’échange.
+Toutefois, Une fois synchronisés, un offset de correction du Timestamp est envisageable et affiché à l’écran ( par rapport à la figure 23 l’offset est de 1433µs )
+
+5 Tests et Résultats
+Une fois que chaque station est mis sous tension, le système se lance et démarre les services y parmi le service itsnet.service responsable au lancement de la pile de geo-networking cargeo6. 
+L’application se lancera en dernier et on ne pourra interagir avec les stations qu’avec l’interface graphique de l’application RHS ou via un terminal distant moyennant le protocole ssh . Dans la figure 29, les 3 stations qui interviennent dans le testbed sont entrain de s’échanger des trames de  beaconning afin de se construire une table de voisinage ( nécessaire au mécanisme de store&forwarding du cargeo6).
+
+ 
+Il est à noter que touts les scénarios de tests sont réalisés dans le même emplacement (indoor) et sans décallage horaire. La fréquence wifi à laquelle toutes les stations ont été configurés était libre et sans interférence en provenance d’autres stations faisant partie d’autres BSS.
+
+
+5.1. Configuration du  testbed
+
+L’idée du testbed se résume au faite de comparer les échanges de paquets entre 3 stations ITS ( 1 station émétrice et 2 stations réceptrices ) via l’application RHS covCrav2 par rapport à deux modes de communications : 
+    • Mode IBSS : communication ad-hoc entre les stations, avant de s’échanger des données, chaque station doit s’associer au BSS ayant le SSID= « itsnet »
+    • Mode OCB_inject : communication directe sans le faite d’être associé à un BSS. ( OCB : Outside context of BSS )
+La sélection du mode de communication se fait via l’interface graphique moyennant le radio_bouton OCB. De même le choix du testbed en indoor ou en outdoor se fait via le sélecteur Outdoor ( sélectionné ou non sélectionné pour dire testbed indoor )
+La différence entre le testbed indoor et outdoor comme ça était expliqué auparavant  réside dans les services que cargeo6 et covcrav2 nécessitent.
+A part les échanges de découvertes de voisins automatiques via les beacons, on ne lance la batterie de test que si les trois stations sont synchronisés via GPS. Les 3 indicateurs de l’interface graphique doivent être affichés à l’écran        et une valeur d’offset en µs est affiché aussi.Parmi ces 3 stations, la station ayant le node_id :  0001:0001:ca01:0001 est celle qui va transmettre des donnés et les deux autres seront à l’écoute des événements d’alertes 
+
+
+
+
+
+
+
+
+
+
+
+Le clic qur le boutton TEST de la station n°1 , permet  d’envoyer un rafale de nb_iter paquets de géo-broadcasting ( à choisir depuis l’interface de l’application ) indiquant une alerte environnementale décentralisée  spécifique ayant une cause et sous cause bien définis dans le standard ETSI TS 102 894-2 V1.3.1. 
+5.2. Traçage des paquets émis et reçus
+Le traçage des paquets émis et reçus pourra être fait via une instance de TSHARK qui lancé dans chaque station et on pourra tracer et filtrer uniquement les données utiles que se soit en émission ou en réception. 
+Dans notre cas nous avons opter pour une autre solution plus précise et moins couteuse par rapport au système d’exploitation. Il suffit d’utiliser des fonctions de glibc du système d’exploitation prêt tel que gettimeofdays( )  ou   ntp_gettime( ) de qui retournent l’instant de l’événement d’envoi de paquet (du coté de l’application RHS) en nanoseconde ou en microseconde et de même à la réception des paquets dans la fonction qui va décoder le paquet DENM pour enfin afficher l’alerte à l’écran. 
+Avec cette méthode, nous pourrions même mesurer le temps écoulé entre l’instant ou l’on clique sur le bouton de l’application et son arrivé à la couche cargeo6 
+5.2.1.  Nommage automatique et scénarisation  des test
+Chaque évènement d’envoi de paquet est tracé dans un fichier log intitulé emit_{MODE}_{PERIOD}.log qui est nommé  automatiquement lors de lancement du Test avec des paramètres associés. À la réception des paquets nous aurions pour chaque station concerné un fichier automatiquement créé et nommé recv_{ID_STATION}_{MODE}_{PERIOD}.log
+ Exemple si via l’interface graphique nous avons choisi le mode de communication OCB et une période d’envoi de paquets de 10ms alors dans ce cas de figure, le fichier de trace résultant sera nommé emit_ocb_10.log  par contre le même test sera reproduit avec la même periodicité d’envoi de paquets mais en mode ibss et dans ce cas de figure nous aurions un nouveau fichier nommé  emit_ibss_10.log
+Il est bien évident que les trois stations sont en perpétuelle état d’attente d’événements , dans notre cas, on va s’intéresser uniquement a ce que les stations 2 et 3 vont cueillir comme alertes visuellement et via un fichier  nommé recv02_ocb_10.log et recv03_ibss_10.log contenant la trace de chaque paquet reçu pour le même scénarios de test cité auparavant.
+Au finale pour le un scénario de test ayant comme mot fédérateur la durée de temps qui sépare l’envoi de deux paquets consécutifs égale à 10 ms nous obtenons au niveau des stations ITS 6 fichiers :
+emit_ocb_10.log
+recv02_ocb_10.log
+recv03_ocb_10.log
+emit_ibss_10.log
+recv02_ibss_10.log
+recv03_ibss_10.log
+
+Les différents scénarios de test et leurs fichiers de journalisation correspondant se résume dans le tableau suivant :
+Scénario de TEST
+Log station émettrice
+ Log station :02 réceptrice
+Log station:03 réceptrice
+Scénario n°1
+Période = 1ms
+emit_ocb_1.log
+recv02_ocb_1.log
+recv03_ocb_1.log
+
+emit_ibss_1.log
+recv02_ibss_1.log
+recv03_ibss_1.log
+Scénario n°2
+Période = 2ms
+emit_ocb_2.log
+recv02_ocb_2.log
+recv03_ocb_2.log
+
+emit_ibss_2.log
+recv02_ibss_2.log
+recv03_ibss_2.log
+Scénario n°3
+Période = 5ms
+emit_ocb_5.log
+recv02_ocb_5.log
+recv03_ocb_5.log
+
+emit_ibss_5.log
+recv02_ibss_5.log
+recv03_ibss_5.log
+Scénario n°4
+Période = 10ms
+emit_ocb_10.log
+recv02_ocb_10.log
+recv03_ocb_10.log
+
+emit_ibss_10.log
+recv02_ibss_10.log
+recv03_ibss_10.log
+Scénario n°5
+Période = 25ms
+emit_ocb_25.log
+recv02_ocb_25.log
+recv03_ocb_25.log
+
+emit_ibss_25.log
+recv02_ibss_25.log
+recv03_ibss_25.log
+Scénario n°6
+Période = 50ms
+emit_ocb_50.log
+recv02_ocb_50.log
+recv03_ocb_50.log
+
+emit_ibss_50.log
+recv02_ibss_50.log
+recv03_ibss_50.log
+Scénario n°7
+Période = 100ms
+emit_ocb_100.log
+recv02_ocb_100.log
+recv03_ocb_100.log
+
+emit_ibss_100.log
+recv02_ibss_100.log
+recv03_ibss_100.log
+
+
+5.2.2.  Conception du module de traçabilité des paquets 
+Le module responsable de la traçabilité des paquets est le module trace.c / trace.h , il comporte essentiellement la définition des fonctions : 
+    • trace_recv_denm( ) :  fonction évoqué à la fin de décodage d’un paquet DENM
+    • trace_emit_denm( ) : fonction évoqué lors de l’enclenchement de l’alerte et juste avant la construction d’un paquet DENM
+Le tableau suivant contient les événements qu’on implémente suite au différents clics possibles via l’application RHS covCrav2 et selon leurs cause dans le standard ETSI EN 302 637-3 V1.2.1 :
+événement 
+causeCode
+sub_causeCode
+Clic sur bouton TEST
+cause_code_type_adverseWeatherCondition_ExtremeWeatherCondition 
+adverse_weather_condition_ExtremeWeatherConditionSubCauseCode_tornado
+Clic sur le bouton FOG
+cause_code_type_adverseWeatherCondition_Visibility
+adverse_weather_condition_VisibilitySubCauseCode_fog
+Clic sur le bouton RAIN
+cause_code_type_adverseWeatherCondition_Precipitation
+adverse_weather_condition_PrecipitationSubCauseCode_heavyRain
+Clic sur le bouton WIND
+cause_code_type_adverseWeatherCondition_ExtremeWeatherCondition
+adverse_weather_condition_ExtremeWeatherConditionSubCauseCode_strongWinds
+Clic sur le bouton STORM
+cause_code_type_adverseWeatherCondition_ExtremeWeatherCondition
+adverse_weather_condition_ExtremeWeatherConditionSubCauseCode_thunderstorm
+
+Uniquement le clic sur le bouton TEST permet de tracer les paquets via les fichiers log cités dans la section 5.2.1 . C’est un bouton graphique dédié uniquement à l’enclenchement d’un scénario de test pour enfin avoir les mesures et les métriques  nécessaires.
+
+Au moment de l’encodage d’un paquet denm au niveau de l’application RHS, la fonction trace_sent_denm est lancée, à ce moment une ligne s’ajoute dans le fichier emit.log contenant les informations suivantes :
+NODE_ID_ORIG
+SEQ_NUMBER
+TIME_EMIT
+OFFSET
+PERIOD
+
+Les champs TIME_EMIT et OFFSET, nous permet d’avoir l’instant d’émission du paquet en synchronisation avec les autres stations. Chaque ligne nous indique la machine d’origine de l’alerte et le numéro de séquence du paquet afin de permettre dans les autres stations d’avoir l’instant d’arrivée de ce même paquet et de calculer la durée de transmission en millisecondes.
+De l’autre coté une fois le paquet arrive au autres stations, ce dernier sera décapsulé d’une couche à l’autre tout en se déparassent des entêtes relatifs à chaque couche. Une fois arrivé à l’application, débarrassé de l’entête its_app_header, il sera traité par la fonction decode_denm (tout dépens au moment de lecture de l’entête, de quel port applicatif s’agit t’il : DENM, SPAT,MAPEM,CAM ou SAEM etc ...) .
+A l’instant d’appel de la fonction decode_denm, la fonction trace_recv_denm sera appelé et nous traçons les mêmes informations envoyé par la station émettrice
+NODE_ID_ORIG
+SEQ_NUMBER
+TIME_RECV
+OFFSET
+PERIOD
+
+
+D’après la figure 34, il est claire que les informations contenu dans le payload DENM lors de sa création (originating_station_id, sequence_id) seront tracés, de même à la réception
+A part le calcul de temps de trajet ( en µs) pour chaque paquet émis et enfin reçu, nous pourrions en comparant le nombre de paquet émis et reçu, vérifier le taux de perte de paquets pour différents cas de figures ou de paramètres.
+
+L’échange est effectué dans une seule zone géographique et les paquets sont de type geo-broadcasting avec une zone de relevance circulaire qu’on pourra agrandir en rétrécir selon un paramètre de l’interface graphique (checklist ).
+
+Nous mesurons les performances en mode IBSS et nous les comparons avec le mode OCB via  l’injection de paquets qui nous permet de construire les paquets en ajoutant des spécificités de la couche physique via l’entité radiotap header et de se rapprocher des contraintes du mode OCB. Les métriques que nous mesurons sont la perte de paquets et la latence d’envoi de bout en bout.
+5.3. Résultats et comparatifs
+
+Comme indiqué dans les sections précédentes, nous comparons le temps de latence et la perte de paquets pour un nombre de paquet que nous avons fixer depuis l’interface de l’application entre son émission via l’application RHS covCrav2 et sa réception de l’autre coté via la même application.
+
+5.3.1. Résultats et courbes pour le scénario n°1
+Dans ce scénario la periode d’envoi entre deux paquets consécutives est de 1ms, ici nous stressons à fond les 3 stations en bombardant que ce soit en émission ou en réception.
+a) Résultat en terme de temps de latence et de perte de paquets
+
+Depuis les fichiers logs nous comparons les résultats obtenus en mode IBSS et OCB ( moyennant deux drivers le premier Softmac et l’autre Fullmac )
+
+
+
+
+
+ 
+
+
+
+D’aprés les figures 35 et 36, nous sollicitons à fond les cartes wifi , la couche protocolaire cargeo6_v1.1 et l’application covCrav_v2.5 , nous commençons avec un délai d’attente de 1ms entre l’envoi de deux paquets successifs pour un nombre totale de paquets égale à 1000.
+Scénario n°1( envoi de 1000 paquets avec une pèriode de 1ms)
+Temps de latence (ms)
+IBSS (Time_avg)
+OCB SOFTMAC Driver (Time_avg)
+OCB FULLMAC Driver (Time_avg)
+STATION1 → STATION2
+1230ms
+1,48 ms
+0,61ms
+STATION1 → STATION3
+1243ms
+6,41ms
+2,96ms
+Perte de paquets
+IBSS (%)
+ SOFTMAC Driver (%)
+FULLMAC Driver (%)
+STATION1 → STATION2
+36%
+10,8%
+15,6%
+STATION1 → STATION3
+0%
+10,5%
+13,7%
+
+
+
+b) Explications des résultats pour le scénario n°1
+En stressant l’application et la pile de géonetworking, il s’avère que le mode OCB donne de meilleurs résultats concernant les temps de latence en le comparant avec le mode IBSS. Ce dernier craque complètement et déborde d’une façon linéaire ( pour chaque nouveau paquet arrivé, le temps de réception et de traitement s’accroit aussi (voir figure 36).
+Concernant la perte de paquet en mode IBSS, il ya une station qui a eu le meilleure taux de réussite pour la réception et une autre qui a eu le plus mauvais taux de réussite .
+Par contre en comparant le taux de perte de paquets en mode OCB, par rapport à un driver softmac, nous obtenons de meilleurs résultats qu’un driver Fullmac .C’est de l’ordre de 10 % par rapport à 14 %. Mais l’inverse est vrai concernant les temps de latences, la ou le driver Fullmac donne de meilleures résultats qu’un driver Softmac
+
+
+
+
+
+
+
+
+
+
+
+
+
+5.3.2. Résultats et courbes pour le scénario n°2
+Dans ce scénario la periode d’envoi entre deux paquets consécutives est de 2ms, ici nous stressons  les 3 stations en bombardant que ce soit en émission ou en réception.
+a) Résultat en terme de temps de latence et de perte de paquets
+Depuis les fichiers logs nous comparons les résultats obtenus en mode IBSS et OCB (Softmac et Fullmac Driver)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Comme par rapport au scénario n°1, nous répetons la même approche, on envoi 1000 paquets consécutifs avec un délai d’attente de 2ms à partir de l’application RHS covCrav_v2.5 . Le tableau suivant résume les principaux résultats de ce scénario
+
+
+Scénario n°2 ( envoi de 1000 paquets avec une pèriode de 2ms)
+Temps de latence (ms)
+IBSS (Time_avg)
+OCB SOFTMAC Driver (Time_avg)
+OCB FULLMAC Driver (Time_avg)
+STATION1 → STATION2
+1234,78ms
+1,69ms
+0,57ms
+STATION1 → STATION3
+1228,81ms
+2,53ms
+2,59ms
+Perte de paquets (%)
+IBSS (%)
+ SOFTMAC Driver (%)
+FULLMAC Driver (%)
+STATION1 → STATION2
+1,1
+7,7
+10,5
+STATION1 → STATION3
+0
+8,1
+5,3
+
+
+b) Explications des résultats pour le scénario n°2
+Dans ce scénario les stations sont moins sollicités en envoi comme en réception, de ce fait  on pouura voir via le tableau que les statistiques se sont améliorés. 
+Le Taux de perte de paquets est toujoures meilleurs qu’on mode OCB via l’injection de paquets, tandis que le mode OCB donne des résultats beaucoups plus meilleurs concernants la latence d’envoi qui de l’ordre de 0,5 ms pour un driver FullMac
+Le même phénomène de débordement est visible pour la figure 38, la ou on remarque qu’a chaque arrivée d’un nouveau paquet le temps de latence s’accroit linéairement.
+5.3.3. Résultats et courbes pour le scénario n°3
+Dans ce scénario la periode d’envoi entre deux paquets consécutives est de 5ms, ici nous stressons  les 3 stations en bombardant que ce soit en émission ou en réception.
+a) Résultat en terme de temps de latence et de perte de paquets
+Depuis les fichiers logs nous comparons les résultats obtenus en mode IBSS et OCB (Softmac et Fullmac Driver)
+
+
+
+
+
+Dans ce scénario, nous fixons depuis l’interface graphique la periode d’envoi des 1000 paquets à 5ms. Le tableau suivant résume les principaux résultats de ce scénario
+
+Scénario n°3 ( envoi de 1000 paquets avec une pèriode de 5ms)
+Temps de latence (ms)
+IBSS (Time_avg)
+OCB SOFTMAC Driver (Time_avg)
+OCB FULLMAC Driver (Time_avg)
+STATION1 → STATION2
+6,78ms
+1,07ms
+0,36ms
+STATION1 → STATION3
+7,54ms
+1,47ms
+2,71ms
+Perte de paquets (%)
+IBSS (%)
+ SOFTMAC Driver (%)
+FULLMAC Driver (%)
+STATION1 → STATION2
+11,1%
+7%
+8,3%
+STATION1 → STATION3
+0,4%
+7%
+7,5%
+
+b) Explications des résultats pour le scénario n°3
+D’aprés la courbe à la figure 39, nous remarquons que la transmission de données se stabilise surtout pour le mode IBSS, le phénomène de débordement n’est plus visible. 
+En conséquence aussi,  nous constatons que le taux de perte le plus bas est celui du mode IBSS (0,4 % au meilleure des cas ) et la meilleure latence est toujours pour le mode OCB et plus précissement en utilisant un driver FullMac avec une latence moyenne de 0.36ms au meilleure des cas.
+5.3.4. Résultats et courbes pour le scénario n°4
+Dans ce scénario la periode d’envoi entre deux paquets consécutives est de 10ms.
+a) Résultat en terme de temps de latence et de perte de paquets
+Depuis les fichiers logs nous comparons les résultats obtenus en mode IBSS et OCB (Softmac et Fullmac Driver)
+
+Dans ce scénario, nous fixons depuis l’interface graphique la periode d’envoi des 1000 paquets à 10ms. Le tableau suivant résume les principaux résultats de ce scénario
+
+
+
+
+Scénario n°4 ( envoi de 1000 paquets avec une pèriode de 10ms)
+Temps de latence (ms)
+IBSS (Time_avg)
+OCB SOFTMAC Driver (Time_avg)
+OCB FULLMAC Driver (Time_avg)
+STATION1 → STATION2
+16,19ms
+1ms
+0,23ms
+STATION1 → STATION3
+14,67ms
+1,48ms
+2,65ms
+Perte de paquets (%)
+IBSS (%)
+ SOFTMAC Driver (%)
+FULLMAC Driver (%)
+STATION1 → STATION2
+1,6
+6,6
+9,9
+STATION1 → STATION3
+0
+5,7
+4,7
+
+b) Explications des résultats pour le scénario n°4
+En comparant le tableau des réultats pour le scénario n°3 et celui du scénario n°4, les indicateurs se sont améliorés pour le mode OCB mais pas pour le mode IBSS, la ou les temps de latence ont presque doublés. Par rapport à la meilleure latence de transmission est toujours pour le mode OCB avec une latence de 0.23ms au meilleur des cas. Cependant le taux de perte le plus fiable démeure toujours pour le mode IBSS avec un taux de 0.
+5.3.5. Résultats et courbes pour le scénario n°5
+Dans ce scénario la periode d’envoi entre deux paquets consécutives est de 25ms
+a) Résultat en terme de temps de latence et de perte de paquets
+Depuis les fichiers logs nous comparons les résultats obtenus en mode IBSS et OCB
+
+Dans ce scénario, nous fixons depuis l’interface graphique la periode d’envoi des 1000 paquets à 25ms. Le tableau suivant résume les principaux résultats de ce scénario
+
+Scénario n°5 ( envoi de 1000 paquets avec une pèriode de 25ms)
+Temps de latence (ms)
+IBSS (Time_avg)
+OCB SOFTMAC Driver (Time_avg)
+OCB FULLMAC Driver (Time_avg)
+STATION1 → STATION2
+16,66ms
+0,68ms
+0,29ms
+STATION1 → STATION3
+14,78ms
+1,65ms
+3,13ms
+Perte de paquets (%)
+IBSS (%)
+ SOFTMAC Driver (%)
+FULLMAC Driver (%)
+STATION1 → STATION2
+0,4
+6,6
+7,2
+STATION1 → STATION3
+0
+6,7
+6,9
+
+b) Explications des résultats pour le scénario n°5
+Nous nous constatons pas de grandes différences concernant les performances par rapport au scénario précédent , à part une légère dégradation  dans les taux de latences pour le mode OCB et un léger meilleure taux de perte pour le mode IBSS
+5.3.6. Résultats et courbes pour le scénario n°6
+Dans ce scénario la période d’envoi entre deux paquets consécutives est de 50ms.
+a) Résultat en terme de temps de latence et de perte de paquets
+Depuis les fichiers logs nous comparons les résultats obtenus en mode IBSS et OCB 
+
+
+
+
+
+
+
+
+
+
+Dans ce scénario, nous fixons depuis l’interface graphique la periode d’envoi des 1000 paquets à 50ms. Le tableau suivant résume les principaux résultats de ce scénario
+Scénario n° 6 ( envoi de 1000 paquets avec une pèriode de 50 ms)
+Temps de latence (ms)
+IBSS (Time_avg)
+OCB SOFTMAC Driver (Time_avg)
+OCB FULLMAC Driver (Time_avg)
+STATION1 → STATION2
+17,35ms
+0,62ms
+0,43ms
+STATION1 → STATION3
+14,95ms
+1,97ms
+3,29ms
+Perte de paquets (%)
+IBSS (%)
+ SOFTMAC Driver (%)
+FULLMAC Driver (%)
+STATION1 → STATION2
+0,8
+6,2
+10,1
+STATION1 → STATION3
+0
+5,9
+7,5
+
+
+5.3.7. Résultats et courbes pour le scénario n°7
+Dans ce scénario la periode d’envoi entre deux paquets consécutives est de 50ms.
+a) Résultat en terme de temps de latence et de perte de paquets
+Depuis les fichiers logs nous comparons les résultats obtenus en mode IBSS et OCB 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Dans ce scénario, nous fixons depuis l’interface graphique la periode d’envoi des 1000 paquets à 100ms. Le tableau suivant résume les principaux résultats de ce scénario
+Scénario n° 7 ( envoi de 1000 paquets avec une pèriode de 100 ms)
+Temps de latence (ms)
+IBSS (Time_avg)
+OCB SOFTMAC Driver (Time_avg)
+OCB FULLMAC Driver (Time_avg)
+STATION1 → STATION2
+19
+0,58
+0,81ms
+STATION1 → STATION3
+15,3
+1,13
+3,5ms
+Perte de paquets (%)
+IBSS (%)
+ SOFTMAC Driver (%)
+FULLMAC Driver (%)
+STATION1 → STATION2
+0,7
+4,5
+6,7
+STATION1 → STATION3
+0
+4,9
+6,5
+
+b) Explications des résultats pour le scénario n°7
+Dans ce scénario, les stations ne sont plus sollicités comme auparavant, les indicateurs se sont améliorés que se soit en ce qui concerne le temps de latence pour les différents mode de communication ou même par rapport au taux de perte qui est au plus bas que par rapport aux autres scénarios. Il est à noter que le standard ETSI qui définis la périodicité d’envoi des paquets DENM définis une périodicité qui dépend de la criticité de l’alerte si c’est très critique alors la période d’envoi est  de 100ms ou moins. Sinon si ce n’est pas critique les alertes DENM sont répétés avec une période comprise entre 100ms et 1 seconde.
+5.3.8.  Regroupement des résultats pour les scénarios
+Après avoir recenser  les mesures de temps de latence et la perte de paquets pour les différents cas de scénarios, il est temps d’avoir des statistiques d’ordre global par rapport à l’évolution des statistiques, les valeurs moyennes de temps de latence et le taux de perte calculé pour chaque scénario seront actuellement visualisés avec des graphiques ayant comme étant l’axe des abscisses les scénarios numéroté de 1 à 7  
+a) Mesures de latence évolutifs pour le mode IBSS et le mode OCB
+Pour les deux stations qui ont reçus des paquets, et pour chaque scénario de test définis comme étant l’envoi de 1000 paquets avec une période de temps fixe séparant l’envoi de 2 paquets consécutifs. Nous dressons les digrammes des valeurs moyennes de temps de latence entre l’envoi et la réception au niveau de l’application covCrav_v2.5
+
+Nous rappelons que  la station:01 est celle qui émet suite au clic qur le bouton TEST et les stations:02 et station:03 reçoivent les paquets.
+Pour les deux stations réceptrices, les valeurs sont presque confondus, en orangé c’est le temps de latence moyen recensé au niveau de la station :03 et en bleu c’est le temps de latence moyen recensé au niveau de la station :02. 
+Le temps de latence avec les scénarios (Period=1ms et Period=2ms) a débordé et atteint 1,4 seconde. Ça se stabilise à partir du scénario avec  une période entre l’envoi de deux paquets consécutifs égale à 5ms.
+En ce qui concerne le mode OCB, nous comparons les résultats en utilisant deux drivers différents ( le premier SoftMac et le second FullMac). Afin d’alléger le graphique nous choisissons uniquement les résultats queilli au niveau de la station:02 comme étant machine réceptrice des paquets issue de la station:01
+
+
+
+
+
+
+
+En comparant ces graphiques avec ceux obtenus en mode IBSS, nous constatons que pour les deux premiers scénarios, la ou on sollicite les stations avec une période d’envoi de 1ms et 2ms, pour le mode OCB, les stations répondent sans problème, et avec un temps de latence très bas ( au pire des cas 1,7ms et au meilleure des cas 0,2ms).
+On remarque aussi qu’avec un driver Fullmac, nous obtenons de meilleure résultats que pour un driver SoftMac ( décalage max de 1ms uniquement)
+Nous soulignons aussi que le temps de latence pour les scénarios de test à partir de 5ms pourront arrivés jusqu’à 20ms au pire des cas et 15ms au meilleure des cas.
+b) Mesures du taux de perte de paquets évolutifs selon les scénarios
+Pour les statistiques des taux de perte de paquets en évolution avec les scénarios, Nous prenons les taux de perte d’une seule station qui est station :02 ) et nous obtenons le graphique suivant pour le mode IBSS, OCB_Softmac et OCB_FullMac
+
+
+
+
+
+
+
+
+Nous constatons que à fur et à mesure qu’on étale la période de temps pour l’envoi de deux paquets consécutifs via la station:01, plus que le taux de perte sera amoindrie pour les 3 modes de test (IBSS, OCB_Softmac et OCB_Fullmac).
+Cependant on pourra remarqué qu’en mode IBSS et via le scénario n°1 (periode =1ms), 36 % des paquets sont perdus. Pour le même test ce taux ne dépassait pas les 15 % pour le mode OCB moyennant un driver Fullmac et ne dépassant les 10 % pour le même mode mais avec un driver SoftMac.
+Même pour la suite des scénarios, on remarque qu’un driver Softmac est plus sur concernant le taux de perte des paquets par rapport à un driver Fullmac. En conséquence, le mode IBSS nous fournis un taux de perte meilleure que le mode OCB à partir du scénario ayant une période séparant deux paquets consécutifs à l’envoi supérieure à 10ms
+
+
